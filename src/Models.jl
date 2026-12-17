@@ -22,20 +22,8 @@ function normal_covariance_update(value::Any, index_package::SummationPackage, l
         cov_new .+= pr .* (y * y')
         tau_sum += pr
     end
-    if tau_sum > 0.0
-        cov_new ./= tau_sum
-    end
-    d = det(cov_new)
-    if !(d > eps(Float64))
-        @warn "Singular covariance detected; adding regularization"
-        reg = eps(Float64)
-        while !(d > eps(Float64))
-            cov_new .+= reg .* I(size(cov_new, 1))
-            reg *= 10.0
-            d = det(cov_new)
-        end
-    end
-    return (inv=inv(cov_new), det=d)
+    cov_new ./= tau_sum
+    return (inv=inv(cov_new), det=det(cov_new))
     # return (inv = inv(cov_new), chol = inv(cholesky(cov_new).L), det = logdet(cov_new))
 end
 
@@ -228,17 +216,7 @@ function normal_parsa_L_update(L, package_index, log_pdf)
         a = val(params[:a]::Parameter)
         L_new .+= (pr / a) .* (z .^ 2)
     end
-    d = prod(L_new)
-    if !(d > eps(Float64))
-        @warn "Singular L matrix detected; adding regularization"
-        reg = eps(Float64)
-        while !(d > eps(Float64))
-            L_new .+= reg
-            reg *= 10.0
-            d = prod(L_new)
-        end
-    end
-    L_new ./= d^(1 / p)
+    L_new ./= prod(L_new)^(1 / p)
     return L_new
 end
 

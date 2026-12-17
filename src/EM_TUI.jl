@@ -33,7 +33,6 @@ mutable struct EM_TUI
     final_warnings::OrderedDict{String, Int}
     prev_logger::Any
     verbose::Union{Bool, Symbol}
-    had_warning::Bool
     in_final::Bool
 end
 
@@ -46,7 +45,6 @@ Base.CoreLogging.shouldlog(::TUIWarningLogger, level, _module, group, id) = leve
 Base.CoreLogging.catch_exceptions(::TUIWarningLogger) = true
 
 function Base.CoreLogging.handle_message(logger::TUIWarningLogger, level, message, _module, group, id, file, line; kwargs...)
-    logger.tui.had_warning = true
     if logger.tui.verbose != false
         msg = strip(string(message))
         if !isempty(msg)
@@ -61,7 +59,7 @@ end
 
 function EM_TUI(n_obs::Int, n_init::Int, eps::Real, init_eps::Real, verbose::Union{Bool, Symbol}=true)
     now_ns = time_ns()
-    tui = EM_TUI(n_obs, n_init, Float64(eps), Float64(init_eps), 0, 0, "Initializing...", now_ns, 0.0, now_ns, UInt64(0), 0, 0, 0, OrderedDict{String, Int}(), OrderedDict{String, Int}(), nothing, verbose, false, false)
+    tui = EM_TUI(n_obs, n_init, Float64(eps), Float64(init_eps), 0, 0, "Initializing...", now_ns, 0.0, now_ns, UInt64(0), 0, 0, 0, OrderedDict{String, Int}(), OrderedDict{String, Int}(), nothing, verbose, false)
     tui.prev_logger = Base.CoreLogging.global_logger(TUIWarningLogger(tui))
     return tui
 end
@@ -505,8 +503,8 @@ function plotit(lines, final_lines;
     right_w = 34
     left_w = total_w - right_w
     panel_h = clamp(Int(round(terminal[1] * 0.62)), 16, 26)
-    plot_w = max(16, left_w - 18)
-    plot_h = max(6, panel_h - 6)
+    plot_w = max(14, left_w - 20)
+    plot_h = max(6, panel_h - 7)
 
     lll = [Float64(l) for l in [reduce(vcat, lines); final_lines] if l != 0 && isfinite(l)]
     if isempty(lll)
@@ -514,9 +512,11 @@ function plotit(lines, final_lines;
     end
     ymax = maximum(lll)
     ymin = minimum(lll)
-    if ymin == ymax
-        ymin -= 1.0
-        ymax += 1.0
+    y_lo = abs(ymin) >= 1000 ? round(ymin, sigdigits=4) : round(ymin, digits=1)
+    y_hi = abs(ymax) >= 1000 ? round(ymax, sigdigits=4) : round(ymax, digits=1)
+    if y_lo >= y_hi
+        y_lo -= 1.0
+        y_hi += 1.0
     end
     xmin = 0
 
@@ -535,8 +535,8 @@ function plotit(lines, final_lines;
     max_any_init = maximum([length(l) for l in lines]; init=1)
     xmax = max(max_any_init, xmax_init + length(final_lines))
 
-    plt = UnicodePlots.lineplot([0], [ymin];
-        ylim=(round(ymin, digits=1), round(ymax, digits=1)),
+    plt = UnicodePlots.lineplot([0], [y_lo];
+        ylim=(y_lo, y_hi),
         xlim=(xmin, xmax),
         xlabel="steps",
         margin=1,
@@ -567,10 +567,10 @@ function plotit(lines, final_lines;
         str_plt = replace(str_plt, _PLOT_RGB_MAP...)
         wave_frame = !isnothing(tui) ? tui.render_count : step
         str_plt = _overlay_surfer_in_plot(str_plt, wave_frame)
-        left_panel = Term.Panel(str_plt; title="🌊 Log-Likelihood", style="#00B4DB", width=left_w, height=panel_h)
+        left_panel = Term.Panel(str_plt; title="🌊 Log-Likelihood", style="#00B4DB", width=left_w, height=panel_h, padding=(1, 1, 0, 0))
     else
         str_plt = sprint(show, MIME("text/plain"), plt; context=:color=>false)
-        left_panel = Term.Panel(str_plt; title="Log-Likelihood", style="default", width=left_w, height=panel_h)
+        left_panel = Term.Panel(str_plt; title="Log-Likelihood", style="default", width=left_w, height=panel_h, padding=(1, 1, 0, 0))
     end
 
     curr_ll = !isempty(final_lines) ? Float64(final_lines[end]) :

@@ -76,7 +76,7 @@ function Base.setindex!(Z::LV_wrap, val, indx...)
     Z.LV()[indx...].LV().value_ = val
 end
 
-function f(X::Observation...)
+function f(X::Observation...;)
     X = collect(X)
     tt = initialize_density_evaluation(X, X[1].base)
     function()

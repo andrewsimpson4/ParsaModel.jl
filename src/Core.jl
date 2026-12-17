@@ -553,94 +553,103 @@ function LMEM(X::AbstractSet{Observation}, base::Parsa_Base; eps=10^-6,
                                                         init_eps=10^-3,
                                                         verbose::Union{Bool, Symbol}=true)
     X = collect(X)
-    tui = EM_TUI(length(X), n_init, eps, init_eps, verbose)
+    tui_verbose = verbose
     verbose = verbose != false
-    verbose && render_build!(tui, 1, "Priming observations")
-    prime_X.(X)
-    verbose && render_build!(tui, 2, "Building E-step graph")
-    posteriors, random_posterior, packages = E_step(X, base)
-    verbose && render_build!(tui, 3, "Mapping M-step & π", length(packages))
-    m = M_step_init(packages, base)
-    p = Pi_init(packages, base)
-    verbose && render_build!(tui, 4, "Building likelihood tree", length(packages))
-    likelihood = initialize_density_evaluation(X, base)
-    param_reset = set_original_parameters(base)
-    pi_reset = reset_Pi(X)
-    verbose && finish_build!(tui, length(packages))
+    tui = verbose ? EM_TUI(length(X), n_init, eps, init_eps, tui_verbose) : nothing
+    try
+        verbose && render_build!(tui, 1, "Priming observations")
+        prime_X.(X)
+        verbose && render_build!(tui, 2, "Building E-step graph")
+        posteriors, random_posterior, packages = E_step(X, base)
+        verbose && render_build!(tui, 3, "Mapping M-step & π", length(packages))
+        m = M_step_init(packages, base)
+        p = Pi_init(packages, base)
+        verbose && render_build!(tui, 4, "Building likelihood tree", length(packages))
+        likelihood = initialize_density_evaluation(X, base)
+        param_reset = set_original_parameters(base)
+        pi_reset = reset_Pi(X)
+        verbose && finish_build!(tui, length(packages))
 
 
-    init_likelihoods = [[] for _ in 1:n_init]
-    best_likelihood = -Inf
-    best_tau = nothing
-    best_prams = nothing
-    best_Pi = nothing
-    for i_init in 1:n_init
-        tui.had_warning = false
-        param_reset()
-        pi_reset()
-        tau_wild = random_posterior()
-        p(tau_wild)
-        m(tau_wild, base)
-        lik_old = -Inf
-        lik_new = likelihood()
-        for i_wild in 1:max_steps
+        init_likelihoods = [[] for _ in 1:n_init]
+        best_likelihood = -Inf
+        best_tau = nothing
+        best_prams = nothing
+        best_Pi = nothing
+        last_err = nothing
+        for i_init in 1:n_init
+            try
+                param_reset()
+                pi_reset()
+                tau_wild = random_posterior()
+                p(tau_wild)
+                m(tau_wild, base)
+                lik_old = -Inf
+                lik_new = likelihood()
+                for i_wild in 1:max_steps
+                    tau_wild = posteriors()
+                    p(tau_wild)
+                    m(tau_wild, base)
+                    lik_old = lik_new
+                    lik_new = likelihood()
+                    if (lik_new < lik_old && i_wild >= 3)
+                        error("init error... decreasing likelihood with rel diff of " * string(abs(lik_new - lik_old) / abs(lik_old)) * "on step " * string(i_wild))
+                    end
+                    if i_wild > 0
+                        push!(init_likelihoods[i_init], (lik_new))
+                        verbose ? plotit(init_likelihoods, Vector{}(); tui=tui, phase=:init, i_init=i_init, step=i_wild, max_steps=max_steps, rel_diff=abs(lik_new - lik_old) / abs(lik_old), target_eps=init_eps) : nothing
+                    end
+                    if abs(lik_new - lik_old) / abs(lik_old) < init_eps
+                        break
+                    end
+                end
+                if isfinite(lik_new) && lik_new > best_likelihood
+                    best_likelihood = lik_new
+                    best_tau = tau_wild
+                    best_prams = save_parameters(base)
+                    best_Pi = save_Pi(X)
+                end
+            catch e
+                e isa InterruptException && rethrow()
+                last_err = e
+                empty!(init_likelihoods[i_init])
+                verbose && @warn "Initialization failed ($(typeof(e)))"
+            end
+        end
+        if isnothing(best_prams)
+            last_err !== nothing ? throw(last_err) : error("All initialization runs failed to produce a finite log-likelihood.")
+        end
+
+        verbose && (tui.in_final = true)
+        best_Pi()
+        best_prams()
+        for _ in 1:2
             tau_wild = posteriors()
             p(tau_wild)
             m(tau_wild, base)
-            tui.had_warning && break
+        end
+        lik_old = -Inf
+        lik_new = likelihood()
+        all_likelihoods::Vector{Real} = [lik_new]
+        all_steps::Vector{Real} = [1]
+        i = 1
+        while ((abs(lik_new - lik_old) / abs(lik_new)) > eps && max_steps > 0)
+            max_steps = max_steps - 1
+            tau = posteriors()
+            p(tau)
+            m(tau, base)
             lik_old = lik_new
             lik_new = likelihood()
-            if (lik_new < lik_old && i_wild >= 3)
-                error("init error... decreasing likelihood with rel diff of " * string(abs(lik_new - lik_old) / abs(lik_old)) * "on step " * string(i_wild))
-            end
-            if i_wild > 0
-                push!(init_likelihoods[i_init], (lik_new))
-                verbose ? plotit(init_likelihoods, Vector{}(); tui=tui, phase=:init, i_init=i_init, step=i_wild, max_steps=max_steps, rel_diff=abs(lik_new - lik_old) / abs(lik_old), target_eps=init_eps) : nothing
-            end
-            if abs(lik_new - lik_old) / abs(lik_old) < init_eps
-                break
-            end
+            all_likelihoods = [all_likelihoods; Float64(lik_new)]
+            all_steps = [all_steps; i]
+            verbose ? plotit(init_likelihoods, all_likelihoods; tui=tui, phase=:final, i_init=n_init, step=i, max_steps=max_steps+i, rel_diff=abs(lik_new - lik_old) / abs(lik_new), target_eps=eps) : nothing
+            i = i + 1
         end
-        if !tui.had_warning && lik_new > best_likelihood
-            best_likelihood = lik_new
-            best_tau = tau_wild
-            best_prams = save_parameters(base)
-            best_Pi = save_Pi(X)
-        end
+        verbose ? plotit(init_likelihoods, all_likelihoods; tui=tui, phase=:done, i_init=n_init, step=max(1, i-1), max_steps=max_steps+i-1, rel_diff=abs(lik_new - lik_old) / abs(lik_new), target_eps=eps, force=true) : nothing
+        (log_likelihood=likelihood, n=length(X))
+    finally
+        verbose && restore_logger!(tui)
     end
-    if isnothing(best_prams)
-        best_prams = save_parameters(base)
-        best_Pi = save_Pi(X)
-    end
-
-    tui.in_final = true
-    best_Pi()
-    best_prams()
-    for _ in 1:2
-        tau_wild = posteriors()
-        p(tau_wild)
-        m(tau_wild, base)
-    end
-    lik_old = -Inf
-    lik_new = likelihood()
-    all_likelihoods::Vector{Real} = [lik_new]
-    all_steps::Vector{Real} = [1]
-    i = 1
-    while ((abs(lik_new - lik_old) / abs(lik_new)) > eps && max_steps > 0)
-        max_steps = max_steps - 1
-        tau = posteriors()
-        p(tau)
-        m(tau, base)
-        lik_old = lik_new
-        lik_new = likelihood()
-        all_likelihoods = [all_likelihoods; Float64(lik_new)]
-        all_steps = [all_steps; i]
-        verbose ? plotit(init_likelihoods, all_likelihoods; tui=tui, phase=:final, i_init=n_init, step=i, max_steps=max_steps+i, rel_diff=abs(lik_new - lik_old) / abs(lik_new), target_eps=eps) : nothing
-        i = i + 1
-    end
-    verbose ? plotit(init_likelihoods, all_likelihoods; tui=tui, phase=:done, i_init=n_init, step=max(1, i-1), max_steps=max_steps+i-1, rel_diff=abs(lik_new - lik_old) / abs(lik_new), target_eps=eps, force=true) : nothing
-    restore_logger!(tui)
-    (log_likelihood=likelihood, n=length(X))
 end
 
 
